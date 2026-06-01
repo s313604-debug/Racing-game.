@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>2D 復古單人賽車極速挑戰</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: #222;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            color: #fff;
+            overflow: hidden;
+        }
+        h1 {
+            margin: 5px 0;
+            font-size: 26px;
+            text-shadow: 0 0 10px rgba(255,255,255,0.3);
+            letter-spacing: 2px;
+        }
+        #game-container {
+            position: relative;
+            box-shadow: 0 0 30px rgba(0, 0, 0, 0.8);
+            border-radius: 10px;
+            overflow: hidden;
+            border: 4px solid #444;
+        }
+        canvas {
+            background: #3a3a3a;
+            display: block;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+        }
+        .screen {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.85);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            pointer-events: auto;
+            z-index: 10;
+        }
+        .hidden {
+            display: none !important;
+        }
+        .btn {
+            padding: 14px 35px;
+            font-size: 20px;
+            background: linear-gradient(135deg, #ff4757, #ff6b81);
+            color: white;
+            border: none;
+            border-radius: 30px;
+            cursor: pointer;
+            font-weight: bold;
+            box-shadow: 0 5px 15px rgba(255, 71, 87, 0.4);
+            transition: all 0.2s ease;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+        .btn:hover {
+            transform: scale(1.05);
+            box-shadow: 0 7px 20px rgba(255, 71, 87, 0.6);
+            background: linear-gradient(135deg, #ff6b81, #ff4757);
+        }
+        .btn:active {
+            transform: scale(0.98);
+        }
+        .info-text {
+            font-size: 16px;
+            margin-bottom: 25px;
+            text-align: center;
+            line-height: 1.6;
+            color: #ccc;
+        }
+        .title-prompt {
+            font-size: 28px;
+            color: #ffa502;
+            margin-bottom: 10px;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>Retro Racing 極速挑戰</h1>
+    
+    <div id="game-container">
+        <canvas id="gameCanvas" width="400" height="600"></canvas>
+        
+        <div id="ui-layer">
+            
+            <div id="start-screen" class="screen">
+                <div class="title-prompt">READY TO RACE?</div>
+                <p class="info-text">
+                    使用 <b>◄ ► 方向鍵</b> 或 <b>A / D 鍵</b> 閃避車輛！<br>
+                    每關成功生存 <b>30 秒</b> 即可晉級下一關。<br>
+                    共有 5 個關卡，<b>越往後關卡，敵車數量越多且車速越快！</b>
+                </p>
+                <button class="btn" onclick="startGame()">開始遊戲</button>
+            </div>
+            
+            <div id="pass-screen" class="screen hidden">
+                <div class="title-prompt" style="color: #2ed573;">✓ STAGE CLEAR</div>
+                <p id="pass-info" class="info-text"></p>
+                <button id="next-btn" class="btn" onclick="nextLevel()">進入下一關</button>
+            </div>
+            
+            <div id="gameover-screen" class="screen hidden">
+                <div class="title-prompt" style="color: #ff4757;">💥 GAME OVER 💥</div>
+                <p id="fail-info" class="info-text"></p>
+                <button class="btn" onclick="resetGame()">重新挑戰</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // 遊戲核心狀態
+        let gameState = 'START'; // START, PLAYING, LEVEL_PASS, GAMEOVER
+        let score = 0;
+        let currentLevel = 1;
+        let timeLeft = 30; 
+        let timerInterval;
+        let gameLoopId;
+        
+        // 玩家車輛參數
+        const player = {
+            x: 180,
+            y: 500,
+            width: 40,
+            height: 70,
+            speed: 7, // 稍微調快玩家速度，應付後續的高速關卡
+            movingLeft: false,
+            movingRight: false
+        };
+
+        // 敵車與賽道虛線陣列
+        let enemies = [];
+        let roadLines = [];
+
+        // 5 個關卡的配置：【車輛數】與【車速限制】同步隨關卡提升！
+        const levelConfig = {
+            1: { enemyCount: 3, speedMin: 2.5, speedMax: 4.5, backgroundSpeed: 5 },
+            2: { enemyCount: 4, speedMin: 3.5, speedMax: 5.5, backgroundSpeed: 6 },
+            3: { enemyCount: 5, speedMin: 4.5, speedMax: 7.0, backgroundSpeed: 7 },
+            4: { enemyCount: 6, speedMin: 6.0, speedMax: 8.5, backgroundSpeed: 9 },
+            5: { enemyCount: 8, speedMin: 7.5, speedMax: 11.0, backgroundSpeed: 11 }
+        };
+
+        // 初始化背景賽道虛線位置
+        for (let i = -50; i < canvas.height; i += 80) {
+            roadLines.push({ x: canvas.width / 2 - 5, y: i });
+        }
+
+        // 鍵盤操控監聽
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') player.movingLeft = true;
+            if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') player.movingRight = true;
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') player.movingLeft = false;
+            if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') player.movingRight = false;
+        });
+
+        // 隨機生成敵車機制
+        function spawnEnemy() {
+            const config = levelConfig[currentLevel];
+            const width = 40;
+            const height = 70;
+            // 隨機生成在兩側路肩之內
+            const x = Math.random() * (canvas.width - width - 50) + 25; 
+            // 從畫面上方隨機距離外滑入
+            const y = -Math.random() * 500 - height; 
+            // 根據關卡設定隨機決定該車車速
+            const speed = Math.random() * (config.speedMax - config.speedMin) + config.speedMin;
+            
+            // 隨機敵車顏色
+            const colors = ['#ff4757', '#ffa502', '#2ed573', '#9b59b6', '#ea2027', '#f1c40f'];
+            const color = colors[Math.floor(Math.random() * colors.length)];
+
+            return { x, y, width, height, speed, color };
+        }
+
+        // 點擊「開始遊戲」觸發
+        function startGame() {
+            document.getElementById('start-screen').classList.add('hidden');
+            gameState = 'PLAYING';
+            score = 0;
+            currentLevel = 1;
+            timeLeft = 30;
+            resetLevelData();
+            startTimer();
+            gameLoop();
+        }
+
+        // 配置當前關卡敵車
+        function resetLevelData() {
+            player.x = canvas.width / 2 - player.width / 2; // 玩家回到中間
+            enemies = [];
+            const config = levelConfig[currentLevel];
+            for (let i = 0; i < config.enemyCount; i++) {
+                let enemy = spawnEnemy();
+                enemy.y -= i * 160; // 錯開垂直初始距離，防止一開始就重疊撞在一起
+                enemies.push(enemy);
+            }
+        }
+
+        // 計時器邏輯
+        function startTimer() {
+            clearInterval(timerInterval);
+            timerInterval = setInterval(() => {
+                if (gameState === 'PLAYING') {
+                    timeLeft--;
+                    score += 10; // 每多活一秒加 10 分
+                    
+                    if (timeLeft <= 0) {
+                        handleLevelPass();
+                    }
+                }
+            }, 1000);
+        }
+
+        // 處理順利過關
+        function handleLevelPass() {
+            gameState = 'LEVEL_PASS';
+            clearInterval(timerInterval);
+            cancelAnimationFrame(gameLoopId);
+
+            const passScreen = document.getElementById('pass-screen');
+            const passInfo = document.getElementById('pass-info');
+            const nextBtn = document.getElementById('next-btn');
+
+            passScreen.classList.remove('hidden');
+            
+            if (currentLevel < 5) {
+                passInfo.innerHTML = `恭喜通過第 ${currentLevel} 關！<br>目前累計分數：<b>${score}</b> 分<br>下一關<b>車輛更多且車速更快</b>，準備好了嗎？`;
+                nextBtn.innerText = "進入下一關";
+            } else {
+                passInfo.innerHTML = `🎉 太強了！你已成功制霸全部 5 個高速關卡！ 🎉<br>最終獲得總分：<span style="color:#ffa502; font-size:24px;"><b>${score}</b></span> 分`;
+                nextBtn.innerText = "重新再玩一次";
+            }
+        }
+
+        // 進入下一關或重頭開始
+        function nextLevel() {
+            document.getElementById('pass-screen').classList.add('hidden');
+            if (currentLevel < 5) {
+                currentLevel++;
+            } else {
+                currentLevel = 1;
+                score = 0;
+            }
+            timeLeft = 30;
+            gameState = 'PLAYING';
+            resetLevelData();
+            startTimer();
+            gameLoop();
+        }
+
+        // 處理撞車
+        function handleGameOver() {
+            gameState = 'GAMEOVER';
+            clearInterval(timerInterval);
+            cancelAnimationFrame(gameLoopId);
+
+            document.getElementById('gameover-screen').classList.remove('hidden');
+            document.getElementById('fail-info').innerHTML = `不幸在第 ${currentLevel} 關撞車了...<br>車速太快了嗎？<br>最終得分：<b>${score}</b> 分`;
+        }
+
+        // 重新挑戰按鈕
+        function resetGame() {
+            document.getElementById('gameover-screen').classList.add('hidden');
+            currentLevel = 1;
+            score = 0;
+            timeLeft = 30;
+            gameState = 'PLAYING';
+            resetLevelData();
+            startTimer();
+            gameLoop();
+        }
+
+        // 碰撞偵測 (AABB 演算法)
+        function checkCollision(rect1, rect2) {
+            return rect1.x < rect2.x + rect2.width &&
+                   rect1.x + rect1.width > rect2.x &&
+                   rect1.y < rect2.y + rect2.height &&
+                   rect1.y + rect1.height > rect2.y;
+        }
+
+        // 精細繪製賽車 (輪子與車窗)
+        function drawCar(x, y, width, height, color, isPlayer = false) {
+            // 主要車身
+            ctx.fillStyle = color;
+            ctx.fillRect(x, y, width, height);
+            
+            // 四個黑色車輪
+            ctx.fillStyle = '#111';
+            ctx.fillRect(x - 4, y + 10, 4, 15);      // 左前輪
+            ctx.fillRect(x + width, y + 10, 4, 15);  // 右前輪
+            ctx.fillRect(x - 4, y + height - 25, 4, 15); // 左後輪
+            ctx.fillRect(x + width, y + height - 25, 4, 15); // 右後輪
+
+            // 擋風玻璃車窗
+            ctx.fillStyle = isPlayer ? '#eccc68' : '#ffffff';
+            ctx.fillRect(x + 6, y + height / 3, width - 12, 12);
+        }
+
+        // 遊戲主要渲染與物理循環
+        function gameLoop() {
+            if (gameState !== 'PLAYING') return;
+
+            // 1. 清空畫布
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 2. 繪製兩側草地路肩
+            ctx.fillStyle = '#2ed573'; 
+            ctx.fillRect(0, 0, 25, canvas.height);
+            ctx.fillRect(canvas.width - 25, 0, 25, canvas.height);
+
+            // 3. 移動並繪製馬路中央虛線 (背景滾動速度隨關卡加快，加強速度感)
+            const currentConfig = levelConfig[currentLevel];
+            ctx.fillStyle = '#fff';
+            roadLines.forEach(line => {
+                line.y += currentConfig.backgroundSpeed; 
+                if (line.y > canvas.height) line.y = -50;
+                ctx.fillRect(line.x, line.y, 10, 40);
+            });
+
+            // 4. 玩家移動控制與邊界限制
+            if (player.movingLeft && player.x > 30) player.x -= player.speed;
+            if (player.movingRight && player.x < canvas.width - player.width - 30) player.x += player.speed;
+
+            // 繪製玩家車輛 (亮藍色)
+            drawCar(player.x, player.y, player.width, player.height, '#1e90ff', true);
+
+            // 5. 處理敵車物理與渲染
+            enemies.forEach(enemy => {
+                enemy.y += enemy.speed; // 敵車往下移動
+
+                // 當敵車完全移出畫面下方，重新在頂部生成並加分
+                if (enemy.y > canvas.height) {
+                    const nextEnemy = spawnEnemy();
+                    Object.assign(enemy, nextEnemy);
+                    score += 5; // 每閃過一台車加 5 分
+                }
+
+                // 繪製敵車
+                drawCar(enemy.x, enemy.y, enemy.width, enemy.height, enemy.color, false);
+
+                // 即時碰撞偵測
+                if (checkCollision(player, enemy)) {
+                    handleGameOver();
+                }
+            });
+
+            // 6. 繪製上方狀態欄 (HUD)
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+            ctx.fillRect(0, 0, canvas.width, 45);
+
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 16px sans-serif';
+            ctx.fillText(`關卡: ${currentLevel} / 5`, 35, 28);
+            ctx.fillText(`得分: ${score}`, 160, 28);
+            
+            // 最後 5 秒倒數計時變紅提示
+            if (timeLeft <= 5) ctx.fillStyle = '#ff4757';
+            ctx.fillText(`時間: ${timeLeft}s`, canvas.width - 105, 28);
+
+            // 持續執行下一影格
+            gameLoopId = requestAnimationFrame(gameLoop);
+        }
+    </script>
+</body>
+</html>
